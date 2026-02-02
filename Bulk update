@@ -1,0 +1,168 @@
+
+// ---- CONFIGURATION ----
+orgId = "78####185";
+currentPage = 1; 
+
+// =====================================================
+// STEP 1: Fetch Sales Orders (Page by Page)
+// =====================================================
+soUrl = "https://www.zohoapis.com/books/v3/salesorders?organization_id=" + orgId + "&page=" + currentPage + "&per_page=200";
+soResponse = invokeurl
+[
+    url: soUrl
+    type: GET
+    connection: "zoho_books_nw"
+];
+
+if(soResponse.get("code") != 0)
+{
+    info "Error fetching Sales Orders: " + soResponse.get("message");
+    return;
+}
+
+salesorders = soResponse.get("salesorders");
+pageContext = soResponse.get("page_context");
+info "Page " + currentPage + " - Sales Orders fetched: " + salesorders.size();
+
+// Counters
+successCount = 0;
+failCount = 0;
+skippedNoOwner = 0;
+skippedNoProject = 0;
+skippedSameOwner = 0;
+skippedNameMismatch = 0;
+
+// =====================================================
+// STEP 2: Process Each Sales Order
+// =====================================================
+for each so in salesorders
+{
+    soNumber = ifnull(so.get("salesorder_number"), "");
+    soOwnerIdRaw = so.get("cf_owner_unformatted");
+    soOwnerNameRaw = so.get("cf_owner");
+    
+    soOwnerId = "";
+    soOwnerName = "";
+    if(soOwnerIdRaw != null)
+    {
+        soOwnerId = soOwnerIdRaw.toString().trim();
+    }
+    if(soOwnerNameRaw != null)
+    {
+        soOwnerName = soOwnerNameRaw.toString();
+    }
+    
+    if(soOwnerId == "" || soOwnerId == "null")
+    {
+        skippedNoOwner = skippedNoOwner + 1;
+        continue;
+    }
+    
+    // =====================================================
+    // STEP 3: Search for Project matching SO Number
+    // =====================================================
+    projectUrl = "https://www.zohoapis.com/books/v3/projects?organization_id=" + orgId + "&search_text=" + soNumber;
+    projectResponse = invokeurl
+    [
+        url: projectUrl
+        type: GET
+        connection: "zoho_books_nw"
+    ];
+    
+    if(projectResponse.get("code") != 0)
+    {
+        continue;
+    }
+    
+    projects = projectResponse.get("projects");
+    
+    if(projects == null || projects.size() == 0)
+    {
+        skippedNoProject = skippedNoProject + 1;
+        continue;
+    }
+    
+    // =====================================================
+    // STEP 4: Process matching projects
+    // =====================================================
+    for each project in projects
+    {
+        projectId = project.get("project_id");
+        projectName = ifnull(project.get("project_name"), "");
+        
+        if(!projectName.startsWith(soNumber))
+        {
+            skippedNameMismatch = skippedNameMismatch + 1;
+            continue;
+        }
+        
+        currentOwnerId = "";
+        customFieldHash = project.get("custom_field_hash");
+        if(customFieldHash != null)
+        {
+            currentOwnerRaw = customFieldHash.get("cf_owner_unformatted");
+            if(currentOwnerRaw != null)
+            {
+                currentOwnerId = currentOwnerRaw.toString().trim();
+            }
+        }
+        
+        if(currentOwnerId == soOwnerId)
+        {
+            skippedSameOwner = skippedSameOwner + 1;
+            continue;
+        }
+        
+        // =====================================================
+        // STEP 5: Update Project Owner
+        // =====================================================
+        customFieldsList = List();
+        ownerField = Map();
+        ownerField.put("api_name", "cf_owner");
+        ownerField.put("value", soOwnerId);
+        customFieldsList.add(ownerField);
+        
+        updateMap = Map();
+        updateMap.put("custom_fields", customFieldsList);
+        
+        updateUrl = "https://www.zohoapis.com/books/v3/projects/" + projectId + "?organization_id=" + orgId;
+        
+        updateResponse = invokeurl
+        [
+            url: updateUrl
+            type: PUT
+            parameters: updateMap.toString()
+            headers: {"Content-Type": "application/json"}
+            connection: "zoho_books_nw"
+        ];
+        
+        if(updateResponse.get("code") == 0)
+        {
+            successCount = successCount + 1;
+            info "SUCCESS: " + projectName + " => " + soOwnerName;
+        }
+        else
+        {
+            failCount = failCount + 1;
+            info "FAILED: " + projectName + " - " + updateResponse.get("message");
+        }
+    }
+}
+
+// =====================================================
+// STEP 6: Summary Report
+// =====================================================
+hasMorePages = pageContext.get("has_more_page");
+info "========== PAGE " + currentPage + " COMPLETE ==========";
+info "Total Sales Orders: " + salesorders.size();
+info "Projects UPDATED: " + successCount;
+info "Failed: " + failCount;
+info "Skipped (No Owner in SO): " + skippedNoOwner;
+info "Skipped (No Project Found): " + skippedNoProject;
+info "Skipped (Name Mismatch): " + skippedNameMismatch;
+info "Skipped (Same Owner): " + skippedSameOwner;
+info "Has More Pages: " + hasMorePages;
+if(hasMorePages == true)
+{
+    info ">>> Run again with currentPage = " + (currentPage + 1);
+}
